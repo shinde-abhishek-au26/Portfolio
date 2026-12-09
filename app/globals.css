@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #09090c;
+  --foreground: #f4f4f5;
 }
 
 @theme inline {
@@ -14,8 +14,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --background: #09090c;
+    --foreground: #f4f4f5;
   }
 }
 
@@ -23,4 +23,76 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+@layer components {
+  .obsidian-grid-bg {
+    background-color: #09090c;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+    background-size: 48px 48px;
+  }
+
+  .hero-section {
+    padding-top: 3.5rem;
+    padding-bottom: 4rem;
+  }
+
+  .portfolio-section {
+    padding-top: 4rem;
+    padding-bottom: 4rem;
+  }
+
+  .portfolio-section-header {
+    margin-bottom: 3rem;
+  }
+
+  .portfolio-footer {
+    padding-top: 2.5rem;
+    padding-bottom: 2.5rem;
+  }
+
+  .edu-banner {
+    height: 11rem;
+  }
+
+  .edu-banner-light {
+    background-color: #ffffff;
+  }
+
+  .edu-img-contain {
+    object-fit: contain;
+    padding: 1rem;
+  }
+
+  .edu-img-vmsu {
+    object-fit: cover;
+    object-position: 50% 45%;
+  }
+
+  .edu-img-center {
+    object-fit: cover;
+    object-position: center;
+  }
+
+  @media (min-width: 640px) {
+    .hero-section {
+      padding-top: 5rem;
+      padding-bottom: 4.5rem;
+    }
+
+    .portfolio-section {
+      padding-top: 4.5rem;
+      padding-bottom: 4.5rem;
+    }
+  }
 }
