@@ -1295,89 +1295,155 @@ const formatTime = () => {
   return now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 };
 
+const INITIAL_BOT_QUESTION =
+  "Hi! I'm Abhishek's AI Assistant. I can help you quickly share your inquiry or opportunity. First, what's your name?";
+
 const AIAssistantChat = () => {
   const [step, setStep] = useState(1);
   const [inputValue, setInputValue] = useState('');
+  const [isSending, setIsSending] = useState(false);
   const [formData, setFormData] = useState({
+    sessionId: '',
     name: '',
     email: '',
     company: '',
-    details: ''
+    summary: ''
   });
-  const [messages, setMessages] = useState([
+  const [messages, setMessages] = useState<
+    Array<{ id?: string; sender: string; text: string; time: string }>
+  >([
     {
+      id: 'initial-greeting',
       sender: 'bot',
-      text: "Hi! I'm Abhishek's AI Assistant. I can help you quickly share your inquiry or opportunity. First, what's your name?",
-      time: formatTime()
+      text: INITIAL_BOT_QUESTION,
+      time: ''
     }
   ]);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (messages.length <= 1) return;
-    chatScrollRef.current?.scrollTo({
-      top: chatScrollRef.current.scrollHeight,
-      behavior: 'smooth'
-    });
-  }, [messages]);
+    setMessages((prev) =>
+      prev.map((msg) => (msg.time ? msg : { ...msg, time: formatTime() }))
+    );
+  }, []);
 
+  useEffect(() => {
+    if (messages.length <= 1 && step === 1) return;
+    const id = window.requestAnimationFrame(() => {
+      chatScrollRef.current?.scrollTo({
+        top: chatScrollRef.current.scrollHeight,
+        behavior: 'smooth'
+      });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [messages, step]);
+
+  // reset all data
   const handleReset = () => {
     setStep(1);
     setInputValue('');
-    setFormData({ name: '', email: '', company: '', details: '' });
+    setIsSending(false);
+    setFormData({ sessionId: '', name: '', email: '', company: '', summary: '' });
     setMessages([
       {
+        id: 'initial-greeting',
         sender: 'bot',
-        text: "Hi! I'm Abhishek's AI Assistant. I can help you quickly share your inquiry or opportunity. First, what's your name?",
+        text: INITIAL_BOT_QUESTION,
         time: formatTime()
       }
     ]);
   };
 
-  const handleSubmit = (e: any) => {
+  const handleSubmit = async (e: any) => {
     e.preventDefault();
     const trimmed = inputValue.trim();
-    if (!trimmed || step >= 5) return;
+    if (!trimmed || step >= 5 || isSending) return;
 
     const userMsg = { sender: 'user', text: trimmed, time: formatTime() };
-    let nextBotText = '';
-    const updatedData = { ...formData };
 
-    if (step === 1) {
-      updatedData.name = trimmed;
-      nextBotText = `Nice to meet you, ${trimmed}! What's the best email address to reach you?`;
-      setStep(2);
-    } else if (step === 2) {
-      updatedData.email = trimmed;
-      nextBotText =
-        'Great! What company or role are you reaching out from? (e.g., Recruiter at TechCorp, Founder, etc.)';
-      setStep(3);
-    } else if (step === 3) {
-      updatedData.company = trimmed;
-      nextBotText =
-        'Awesome. Could you briefly describe the project, role, or inquiry you would like to discuss with Abhishek?';
-      setStep(4);
-    } else if (step === 4) {
-      updatedData.details = trimmed;
-      nextBotText = `Thanks, ${updatedData.name}! Everything is ready. Review your summary below and click "Send via Email" to open your mail client directly.`;
-      setStep(5);
-    }
+    const activeSessionId =
+      formData.sessionId ||
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
-    setFormData(updatedData);
-    setMessages((prev) => [
-      ...prev,
-      userMsg,
-      { sender: 'bot', text: nextBotText, time: formatTime() }
-    ]);
+    const payload = {
+      sessionId: activeSessionId,
+      userText: trimmed,
+      initialBotQuestion: INITIAL_BOT_QUESTION
+    };
+
     setInputValue('');
+    setIsSending(true);
+    setMessages((prev) => [...prev, userMsg]);
+
+    try {
+      const res = await fetch('/api/inquiries', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        throw new Error('Failed to create inquiry');
+      }
+
+      const finalResult = await res.json();
+      const aiData = finalResult.data ?? {};
+      const botMessage =
+        typeof aiData.botMessage === 'string' && aiData.botMessage.trim()
+          ? aiData.botMessage
+          : "Thanks for reaching out! Could you share a bit more detail?";
+
+      const extracted = aiData.extracted ?? {};
+      const nextFormData = {
+        sessionId: activeSessionId,
+        name: extracted.name || formData.name,
+        email: extracted.email || formData.email,
+        company: extracted.company || formData.company,
+        summary: extracted.summary || formData.summary
+      };
+
+      setFormData(nextFormData);
+
+      const allFieldsCollected = Boolean(
+        nextFormData.name &&
+        nextFormData.email &&
+        nextFormData.company &&
+        nextFormData.summary
+      );
+
+      if (aiData.isComplete || allFieldsCollected) {
+        setStep(5);
+      } else if (typeof aiData.nextStep === 'number') {
+        setStep(Math.min(Math.max(aiData.nextStep, 1), 5));
+      }
+
+      // Remove default initial greeting once the visitor's name has been collected
+      setMessages((prev) => [
+        ...(nextFormData.name
+          ? prev.filter((msg) => msg.id !== 'initial-greeting')
+          : prev),
+        { sender: 'bot', text: botMessage, time: formatTime() }
+      ]);
+    } catch (err) {
+      console.error('Error submitting inquiry:', err);
+      setMessages((prev) => [
+        ...prev,
+        {
+          sender: 'bot',
+          text: 'Sorry, something went wrong sending your message. Please try again.',
+          time: formatTime()
+        }
+      ]);
+    } finally {
+      setIsSending(false);
+    }
   };
 
-  const mailtoHref = `https://mail.google.com/mail/?view=cm&fs=1&to=abhishekshinde61@gmail.com&su=${encodeURIComponent(
-    `Portfolio Inquiry from ${formData.name} (${formData.company})`
-  )}&body=${encodeURIComponent(
-    `Name: ${formData.name}\nEmail: ${formData.email}\nCompany/Role: ${formData.company}\n\nDetails:\n${formData.details}`
-  )}`;
 
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-2xl border border-[#23232A] bg-[#121216] shadow-xl">
@@ -1429,6 +1495,10 @@ const AIAssistantChat = () => {
       <div
         ref={chatScrollRef}
         className="flex-1 space-y-4 overflow-y-auto p-5 max-h-[340px] min-h-[260px]"
+        style={{
+          scrollbarWidth: 'thin',
+          scrollbarColor: 'rgba(161, 161, 170, 0.28) transparent'
+        }}
       >
         {messages.map((msg, idx) => (
           <div
@@ -1470,14 +1540,14 @@ const AIAssistantChat = () => {
           <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-zinc-200 space-y-2">
             <div className="flex items-center gap-2 font-semibold text-emerald-300">
               <CheckCircle2 className="h-4 w-4" />
-              Inquiry Summary Ready
+              Inquiry Sent to Abhishek
             </div>
             <div className="grid grid-cols-1 gap-1 text-zinc-300">
               <p>
                 <span className="text-zinc-400">Name:</span> {formData.name}
               </p>
               <p>
-                <span className="text-zinc-400">Email:</span> {formData.email}
+                <span className="text-zinc-400">To:</span> abhishekshinde61@gmail.com
               </p>
               <p>
                 <span className="text-zinc-400">Company / Role:</span>{' '}
@@ -1485,19 +1555,10 @@ const AIAssistantChat = () => {
               </p>
               <p>
                 <span className="text-zinc-400">Message:</span>{' '}
-                {formData.details}
+                {formData.summary}
               </p>
             </div>
             <div className="flex flex-wrap gap-2 pt-2">
-              <a
-                href={mailtoHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-violet-500 via-cyan-400 to-emerald-400 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:opacity-90"
-              >
-                <Mail className="h-3.5 w-3.5" />
-                Send via Email
-              </a>
               <button
                 onClick={handleReset}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#23232A] bg-[#0C0C0F] px-3.5 py-2 text-xs font-medium text-zinc-300 transition hover:border-cyan-500/40"
@@ -1515,26 +1576,29 @@ const AIAssistantChat = () => {
         className="flex items-center gap-2 border-t border-[#23232A] bg-[#0C0C0F]/80 p-3.5"
       >
         <input
-          type={step === 2 ? 'email' : 'text'}
+          type="text"
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
-          disabled={step === 5}
+          disabled={step >= 5 || isSending}
+          readOnly={step >= 5}
           placeholder={
-            step === 1
-              ? 'Type your name...'
-              : step === 2
-                ? 'Type your email address...'
-                : step === 3
-                  ? 'Your company or role...'
-                  : step === 4
-                    ? 'Tell me about your project or opportunity...'
-                    : 'Conversation complete! Click Reset to start again.'
+            isSending
+              ? 'Thinking...'
+              : step === 1
+                ? 'Type your name...'
+                : step === 2
+                  ? 'Type your email address...'
+                  : step === 3
+                    ? 'Your company or role...'
+                    : step === 4
+                      ? 'Tell me about your project or opportunity...'
+                      : 'Inquiry submitted — Abhishek will reply via email. Click Reset to start over.'
           }
-          className="flex-1 rounded-xl border border-[#23232A] bg-[#121216] px-4 py-2.5 text-sm text-zinc-100 placeholder-slate-500 outline-none transition focus:border-cyan-500/60 disabled:opacity-50"
+          className="flex-1 rounded-xl border border-[#23232A] bg-[#121216] px-4 py-2.5 text-sm text-zinc-100 placeholder-slate-500 outline-none transition focus:border-cyan-500/60 disabled:cursor-not-allowed disabled:opacity-40"
         />
         <button
           type="submit"
-          disabled={step === 5 || !inputValue.trim()}
+          disabled={step >= 5 || isSending || !inputValue.trim()}
           className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-gradient-to-r from-violet-500 via-cyan-400 to-emerald-400 text-slate-950 transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           aria-label="Send message"
         >
@@ -2181,135 +2245,134 @@ export default function App() {
             badge="Contact"
             title="Get In"
             accent="Touch"
-            subtitle="Have a project, role, or collaboration in mind? Reach out directly and let's connect."
+            subtitle="Have a project, role, or collaboration in mind? Chat with my AI assistant or reach out directly."
           />
 
-          {/* Commented out Chat with AI Assistant for future development:
           <div className="grid gap-8 lg:grid-cols-12">
+            {/* Left Column: Interactive AI Assistant Chat */}
             <div className="lg:col-span-7">
               <AIAssistantChat />
             </div>
-          </div>
-          */}
 
-          {/* Direct Contact Cards Grid */}
-          <div className="mx-auto grid max-w-4xl gap-4 sm:grid-cols-2">
-            {/* Email Card (Opens Gmail Compose Directly) */}
-            <div className="flex items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 transition hover:border-cyan-500/40">
+            {/* Right Column: Direct Contact Cards */}
+            <div className="flex flex-col justify-between gap-4 lg:col-span-5">
+              {/* Email Card (Opens Gmail Compose Directly) */}
+              <div className="flex items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 transition hover:border-cyan-500/40">
+                <a
+                  href="https://mail.google.com/mail/?view=cm&fs=1&to=abhishekshinde61@gmail.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
+                    <Mail className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[#A1A1AA]">Email</p>
+                    <p className="truncate text-sm font-semibold text-[#F4F4F5]">
+                      abhishekshinde61@gmail.com
+                    </p>
+                  </div>
+                </a>
+                <button
+                  onClick={() =>
+                    handleCopy('abhishekshinde61@gmail.com', 'email')
+                  }
+                  className="ml-2 cursor-pointer rounded-lg border border-[#23232A] bg-[#0C0C0F] p-2 text-zinc-400 transition hover:border-cyan-500/40 hover:text-cyan-300"
+                  aria-label="Copy email"
+                >
+                  {copiedField === 'email' ? (
+                    <Check className="h-4 w-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+
+              {/* Phone Card (Copy Only, No tel: App Redirect) */}
+              <button
+                type="button"
+                onClick={() => handleCopy('+91 8668363952', 'phone')}
+                aria-label="Copy phone number +91 8668363952"
+                className="flex w-full cursor-pointer items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 text-left transition hover:border-cyan-500/40"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                    <Phone className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[#A1A1AA]">Phone</p>
+                    <p className="truncate text-sm font-semibold text-[#F4F4F5]">
+                      +91 8668363952
+                    </p>
+                  </div>
+                </div>
+                <span className="ml-2 rounded-lg border border-[#23232A] bg-[#0C0C0F] p-2 text-zinc-400 transition hover:border-cyan-500/40 hover:text-cyan-300">
+                  {copiedField === 'phone' ? (
+                    <Check className="h-4 w-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                </span>
+              </button>
+
+              {/* LinkedIn Card */}
               <a
-                href="https://mail.google.com/mail/?view=cm&fs=1&to=abhishekshinde61@gmail.com"
+                href="https://linkedin.com/in/abhishek-shinde-766a55221"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5"
+                className="flex items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 transition hover:border-cyan-500/40"
               >
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
-                  <Mail className="h-5 w-5" />
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
+                    <LinkedinIcon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[#A1A1AA]">
+                      LinkedIn
+                    </p>
+                    <p className="truncate text-sm font-semibold text-[#F4F4F5]">
+                      abhishek-shinde-766a55221
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-[#A1A1AA]">Email</p>
-                  <p className="truncate text-sm font-semibold text-[#F4F4F5]">
-                    abhishekshinde61@gmail.com
-                  </p>
-                </div>
+                <ExternalLink className="h-4 w-4 shrink-0 text-zinc-400" />
               </a>
-              <button
-                onClick={() =>
-                  handleCopy('abhishekshinde61@gmail.com', 'email')
-                }
-                className="ml-2 cursor-pointer rounded-lg border border-[#23232A] bg-[#0C0C0F] p-2 text-zinc-400 transition hover:border-cyan-500/40 hover:text-cyan-300"
-                aria-label="Copy email"
+
+              {/* GitHub Card */}
+              <a
+                href="https://github.com/shinde-abhishek-au26"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 transition hover:border-cyan-500/40"
               >
-                {copiedField === 'email' ? (
-                  <Check className="h-4 w-4 text-emerald-400" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </button>
-            </div>
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                    <GithubIcon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[#A1A1AA]">GitHub</p>
+                    <p className="truncate text-sm font-semibold text-[#F4F4F5]">
+                      shinde-abhishek-au26
+                    </p>
+                  </div>
+                </div>
+                <ExternalLink className="h-4 w-4 shrink-0 text-zinc-400" />
+              </a>
 
-            {/* Phone Card (Copy Only, No tel: App Redirect) */}
-            <button
-              type="button"
-              onClick={() => handleCopy('+91 8668363952', 'phone')}
-              aria-label="Copy phone number +91 8668363952"
-              className="flex w-full cursor-pointer items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 text-left transition hover:border-cyan-500/40"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-3.5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-                  <Phone className="h-5 w-5" />
+              {/* Location & Response Time Box */}
+              <div className="space-y-2.5 rounded-2xl border border-[#23232A] bg-[#121216] p-4">
+                <div className="flex items-start gap-2.5 text-xs text-zinc-300">
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+                  <span>
+                    Based in Nashik, Maharashtra, India • Open to onsite, hybrid
+                    &amp; remote opportunities
+                  </span>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-[#A1A1AA]">Phone</p>
-                  <p className="truncate text-sm font-semibold text-[#F4F4F5]">
-                    +91 8668363952
-                  </p>
+                <div className="flex items-center gap-2.5 text-xs text-emerald-400">
+                  <Clock className="h-4 w-4 shrink-0" />
+                  <span>Response time: Usually within 24 hours</span>
                 </div>
-              </div>
-              <span className="ml-2 rounded-lg border border-[#23232A] bg-[#0C0C0F] p-2 text-zinc-400 transition hover:border-cyan-500/40 hover:text-cyan-300">
-                {copiedField === 'phone' ? (
-                  <Check className="h-4 w-4 text-emerald-400" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </span>
-            </button>
-
-            {/* LinkedIn Card */}
-            <a
-              href="https://linkedin.com/in/abhishek-shinde-766a55221"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 transition hover:border-cyan-500/40"
-            >
-              <div className="flex min-w-0 items-center gap-3.5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
-                  <LinkedinIcon className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-[#A1A1AA]">
-                    LinkedIn
-                  </p>
-                  <p className="truncate text-sm font-semibold text-[#F4F4F5]">
-                    abhishek-shinde-766a55221
-                  </p>
-                </div>
-              </div>
-              <ExternalLink className="h-4 w-4 shrink-0 text-zinc-400" />
-            </a>
-
-            {/* GitHub Card */}
-            <a
-              href="https://github.com/shinde-abhishek-au26"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-between rounded-2xl border border-[#23232A] bg-[#121216] p-4 transition hover:border-cyan-500/40"
-            >
-              <div className="flex min-w-0 items-center gap-3.5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-                  <GithubIcon className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-[#A1A1AA]">GitHub</p>
-                  <p className="truncate text-sm font-semibold text-[#F4F4F5]">
-                    shinde-abhishek-au26
-                  </p>
-                </div>
-              </div>
-              <ExternalLink className="h-4 w-4 shrink-0 text-zinc-400" />
-            </a>
-
-            {/* Location & Response Time Box */}
-            <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[#23232A] bg-[#121216] p-4 sm:col-span-2 sm:flex-row sm:items-center">
-              <div className="flex items-center gap-2.5 text-xs text-zinc-300">
-                <MapPin className="h-4 w-4 shrink-0 text-cyan-400" />
-                <span>
-                  Based in Nashik, Maharashtra, India • Open to onsite, hybrid
-                  &amp; remote opportunities
-                </span>
-              </div>
-              <div className="flex items-center gap-2 text-xs text-emerald-400">
-                <Clock className="h-4 w-4 shrink-0" />
-                <span>Response time: Usually within 24 hours</span>
               </div>
             </div>
           </div>
